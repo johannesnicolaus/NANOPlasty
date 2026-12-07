@@ -47,7 +47,7 @@ An automatically built image (amd64 and arm64) is also published to the GitHub C
   
   <code>cpan install Parallel::ForkManager</code>
   
-  <code>perl NANOPlasty0.4.pl -c config_nanoplasty.txt</code>
+  <code>perl NANOPlasty0.5.pl -c config_nanoplasty.txt</code>
 
 
 ## How to run
@@ -61,7 +61,7 @@ Every parameter of the configuration file is explained below.
 
 Docker      : <code>docker run --rm ndierckx/nanoplasty  -c config_nanoplasty.txt</code>
 
-Local       : <code>perl NANOPlasty0.4.pl -c config_nanoplasty.txt</code>
+Local       : <code>perl NANOPlasty0.5.pl -c config_nanoplasty.txt</code>
 
 ----------------------------------------------------------------------------------------------------------
 

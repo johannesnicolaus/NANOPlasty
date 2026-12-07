@@ -80,7 +80,8 @@ jobs:
             makeblastdb -version
             command -v kalign
             perl -MMCE::Child -MMCE::Channel -MParallel::ForkManager -e "print qq{Perl modules OK\n}"
-            perl -c NANOPlasty0.4.pl
+            ls -l /opt/nanoplasty/NANOPlasty.pl
+            perl -c /opt/nanoplasty/NANOPlasty.pl
           '
 
       - name: Build multi-arch image (and push unless PR)

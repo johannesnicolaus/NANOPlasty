@@ -1,0 +1,169 @@
+name: Desktop apps
+
+# Builds the macOS (.app) and Windows (WSL2) desktop apps. On every published release the
+# zips are attached to that release; otherwise they are kept as workflow artifacts.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "NANOPlasty*.pl"
+      - "resources/**"
+      - "Dockerfile"
+      - ".github/workflows/desktop-app.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  PYINSTALLER_VERSION: "6.11.1"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            echo "version=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+  wsl-rootfs:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build engine image
+        run: |
+          docker build -t nanoplasty:test .
+          docker build -t nanoplasty:wsl -f desktop/windows/wsl.Dockerfile \
+            --build-arg BASE=nanoplasty:test --build-arg VERSION=${{ needs.version.outputs.version }} .
+      - name: Export root filesystem
+        run: |
+          cid=$(docker create nanoplasty:wsl)
+          docker export "$cid" | gzip -9 > nanoplasty-wsl.tar.gz
+          docker rm "$cid"
+          ls -lh nanoplasty-wsl.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wsl-rootfs
+          path: nanoplasty-wsl.tar.gz
+          retention-days: 3
+          compression-level: 0
+
+  windows:
+    needs: [version, wsl-rootfs]
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Build GUI
+        shell: bash
+        run: |
+          pip install "pyinstaller==${PYINSTALLER_VERSION}"
+          echo "$VERSION" > desktop/version.txt
+          python desktop/nanoplasty_gui.py --selftest || true   # prints the config it would write
+          pyinstaller --noconfirm --windowed --onedir --name NANOPlasty \
+            --add-data "desktop/version.txt;." desktop/nanoplasty_gui.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: wsl-rootfs
+          path: dist/NANOPlasty/engine
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item desktop/windows/README-Windows.txt dist/NANOPlasty/
+          $zip = "NANOPlasty-$env:VERSION-windows-x64.zip"
+          Compress-Archive -Path dist/NANOPlasty -DestinationPath $zip
+          Get-Item $zip | Select-Object Name, Length
+          "ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NANOPlasty-windows-x64
+          path: ${{ env.ZIP }}
+          compression-level: 0
+      - name: Attach to release
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$VERSION" "$ZIP" --clobber
+
+  macos:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest    # Apple Silicon
+            arch: arm64
+            mamba_platform: osx-arm64
+          - runner: macos-15-intel  # Intel
+            arch: x86_64
+            mamba_platform: osx-64
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MAMBA_ROOT_PREFIX: ${{ github.workspace }}/.mamba
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install micromamba
+        run: |
+          mkdir -p "$RUNNER_TEMP/mm"
+          curl -Ls "https://micro.mamba.pm/api/micromamba/${{ matrix.mamba_platform }}/latest" | tar -xj -C "$RUNNER_TEMP/mm" bin/micromamba
+          echo "$RUNNER_TEMP/mm/bin" >> "$GITHUB_PATH"
+      - name: Build engine (perl, BLAST+, kalign, coreutils)
+        run: desktop/build_engine.sh build/engine
+      - name: Build app
+        run: |
+          pip install "pyinstaller==${PYINSTALLER_VERSION}"
+          echo "$VERSION" > desktop/version.txt
+          pyinstaller --noconfirm --windowed --onedir --name NANOPlasty \
+            --osx-bundle-identifier org.nanoplasty.desktop \
+            --add-data "desktop/version.txt:." desktop/nanoplasty_gui.py
+          APP=dist/NANOPlasty.app
+          cp -R build/engine "$APP/Contents/Resources/engine"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION#v}" "$APP/Contents/Info.plist" || true
+          # Ad-hoc sign every bundled binary, then the app itself (needed to run on Apple Silicon)
+          find "$APP/Contents/Resources/engine" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.bundle' -o -name '*.so' \) -print0 |
+            while IFS= read -r -d '' f; do
+              if file -b "$f" | grep -q Mach-O; then codesign --force --sign - "$f"; fi
+            done
+          codesign --force --sign - "$APP"
+      - name: Self-test the bundled app
+        run: dist/NANOPlasty.app/Contents/MacOS/NANOPlasty --selftest
+      - name: Package
+        run: |
+          ZIP="NANOPlasty-${VERSION}-macOS-${{ matrix.arch }}.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/NANOPlasty.app "$ZIP"
+          ls -lh "$ZIP"
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NANOPlasty-macOS-${{ matrix.arch }}
+          path: ${{ env.ZIP }}
+          compression-level: 0
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$VERSION" "$ZIP" --clobber

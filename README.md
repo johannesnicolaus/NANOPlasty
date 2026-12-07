@@ -25,6 +25,10 @@ If your assembly was unsuccessful, you could already add the log file and the co
 
 ## Installation guide
 
+### Desktop app (macOS and Windows)
+
+A small graphical app is available for macOS (Apple Silicon and Intel) and Windows 10/11, so you do not need the command line. Download the zip for your computer from the [latest release](https://github.com/ndierckx/NANOPlasty/releases/latest), unzip it and run it. On Windows it needs WSL2, which you turn on once. See the [desktop app guide](desktop/README.md) for step-by-step instructions.
+
 ### With Docker:
 
 <code>docker pull ndierckx/nanoplasty:latest</code>
